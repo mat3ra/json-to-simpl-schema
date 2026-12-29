@@ -93,6 +93,145 @@ describe("JsonToSimpleSchema", () => {
         });
     });
 
+    describe("Nested arrays", () => {
+        const arrayOf = (items) => ({ type: "array", items });
+        const numbers = arrayOf({ type: "number" });
+
+        function schemaFor(field) {
+            return new JsonToSimpleSchema({
+                properties: { field },
+                required: ["field"],
+            }).toSimpleSchema();
+        }
+
+        it("validates array lengths independently at each level", () => {
+            const schema = schemaFor({
+                type: "array",
+                minItems: 1,
+                maxItems: 2,
+                items: { ...numbers, minItems: 2, maxItems: 3 },
+            });
+
+            expect(schema.getDefinition("field").type[0]).to.include({
+                type: Array,
+                minCount: 1,
+                maxCount: 2,
+            });
+            expect(schema.getDefinition("field.$").type[0]).to.include({
+                type: Array,
+                minCount: 2,
+                maxCount: 3,
+            });
+            expect(schema.getDefinition("field.$.$").type[0].type).to.equal(Number);
+
+            schema.validate({
+                field: [
+                    [1, 2],
+                    [3, 4, 5],
+                ],
+            });
+            expect(() => schema.validate({ field: [] })).to.throw();
+            expect(() =>
+                schema.validate({
+                    field: [
+                        [1, 2],
+                        [3, 4],
+                        [5, 6],
+                    ],
+                }),
+            ).to.throw();
+            expect(() => schema.validate({ field: [[1]] })).to.throw();
+            expect(() => schema.validate({ field: [[1, 2, 3, 4]] })).to.throw();
+            expect(() => schema.validate({ field: [[1, "2"]] })).to.throw();
+        });
+
+        it("infers arrays from items and preserves string constraints", () => {
+            const schema = schemaFor({
+                items: { items: { type: "string", enum: ["AB", "ab", null], pattern: "^[A-Z]+$" } },
+            });
+
+            expect(schema.getDefinition("field.$.$").type[0].allowedValues).to.deep.equal([
+                "AB",
+                "ab",
+            ]);
+            schema.validate({ field: [["AB"]] });
+            expect(() => schema.validate({ field: [["ab"]] })).to.throw();
+            expect(() => schema.validate({ field: [["CD"]] })).to.throw();
+        });
+
+        it("validates three-dimensional arrays", () => {
+            const schema = schemaFor(arrayOf(arrayOf(numbers)));
+
+            expect(schema.getDefinition("field.$.$.$").type[0].type).to.equal(Number);
+            schema.validate({ field: [[[1, 2]], [[3]]] });
+            expect(() => schema.validate({ field: [[1]] })).to.throw();
+            expect(() => schema.validate({ field: [[["1"]]] })).to.throw();
+        });
+
+        it("validates required properties of objects in nested arrays", () => {
+            const item = {
+                type: "object",
+                properties: { name: { type: "string" } },
+                required: ["name"],
+            };
+            const schema = schemaFor(arrayOf(arrayOf(item)));
+
+            schema.validate({ field: [[{ name: "test" }]] });
+            expect(() => schema.validate({ field: [[{}]] })).to.throw();
+            expect(() => schema.validate({ field: [[{ name: 1 }]] })).to.throw();
+        });
+
+        it("keeps blackbox objects as nested array items", () => {
+            const schema = schemaFor(
+                arrayOf(arrayOf({ type: "object", additionalProperties: true })),
+            );
+
+            expect(schema.getDefinition("field.$.$").type[0].blackbox).to.equal(true);
+            schema.validate({ field: [[{ arbitrary: { key: 1 } }]] });
+            expect(() => schema.validate({ field: [["text"]] })).to.throw();
+        });
+
+        it("combines array branches whose items also have alternatives", () => {
+            const schema = schemaFor({
+                oneOf: [
+                    arrayOf({ anyOf: [numbers, arrayOf({ type: "string" })] }),
+                    arrayOf(arrayOf({ type: "object", additionalProperties: true })),
+                ],
+            });
+
+            schema.validate({ field: [[1]] });
+            schema.validate({ field: [["test"]] });
+            schema.validate({ field: [[{ key: 1 }]] });
+            expect(() => schema.validate({ field: [[false]] })).to.throw();
+        });
+
+        ["oneOf", "anyOf"].forEach((keyword) => {
+            it(`preserves all nested array branches of ${keyword}`, () => {
+                const schema = schemaFor({
+                    [keyword]: [
+                        arrayOf(numbers),
+                        arrayOf(arrayOf({ type: "string", pattern: "^a" })),
+                    ],
+                });
+
+                schema.validate({ field: [[1]] });
+                schema.validate({ field: [["abc"]] });
+                expect(() => schema.validate({ field: [["xyz"]] })).to.throw();
+                expect(() => schema.validate({ field: [[false]] })).to.throw();
+            });
+
+            it(`supports ${keyword} with scalar and array items`, () => {
+                const schema = schemaFor(
+                    arrayOf({ [keyword]: [{ type: "string" }, { ...numbers, minItems: 1 }] }),
+                );
+
+                schema.validate({ field: ["test", [1, 2]] });
+                expect(() => schema.validate({ field: [[]] })).to.throw();
+                expect(() => schema.validate({ field: [["test"]] })).to.throw();
+            });
+        });
+    });
+
     it("AllOf", () => {
         const simpleSchema = new JsonToSimpleSchema({
             allOf,
